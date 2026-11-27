@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>TCAC Admin</title>
+  <style>
+    :root { --blue: #123f79; --gold: #d9a441; --bg: #f3f6fb; --line: #d8e0ee; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Kantumruy Pro", Inter, system-ui, sans-serif; background: var(--bg); color: #1b2638; }
+    header { background: var(--blue); color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { font-size: 18px; margin: 0; }
+    main { max-width: 900px; margin: 24px auto; padding: 0 16px 60px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+    .login { max-width: 380px; margin: 60px auto; }
+    label { display: block; font-weight: 600; margin: 0 0 6px; }
+    input[type=text], input[type=email], input[type=password], textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; margin-bottom: 12px; }
+    textarea { min-height: 90px; resize: vertical; }
+    button { font: inherit; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; background: var(--blue); color: #fff; }
+    button.secondary { background: #e7edf7; color: var(--blue); }
+    button.danger { background: #c0392b; }
+    button:disabled { opacity: .5; cursor: wait; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .tabs button { background: #e7edf7; color: var(--blue); }
+    .tabs button.active { background: var(--blue); color: #fff; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .preview { width: 120px; height: 90px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: #eee; }
+    .item { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+    .item > div { flex: 1; min-width: 220px; }
+    #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1b2638; color: #fff; padding: 10px 18px; border-radius: 10px; display: none; max-width: 90vw; }
+    #toast.err { background: #c0392b; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>TCAC Admin</h1>
+    <div class="row"><a href="index.html" style="color:#fff">View site ↗</a><button id="logout" class="secondary" hidden>Log out</button></div>
+  </header>
+
+  <main>
+    <section id="loginView" class="card login">
+      <h2 style="margin-top:0">Admin login</h2>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email">
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password">
+      <button id="loginBtn">Log in</button>
+    </section>
+
+    <section id="dashView" hidden>
+      <div class="tabs" id="tabs">
+        <button data-tab="posts" class="active">Posts</button>
+        <button data-tab="text">Text</button>
+        <button data-tab="images">Images</button>
+      </div>
+      <div id="panel"></div>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+  <script src="config.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>
