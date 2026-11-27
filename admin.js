@@ -79,8 +79,12 @@ async function showForSession() {
 function showLogin() { $("loginView").hidden = false; $("dashView").hidden = true; $("logout").hidden = true; }
 
 $("loginBtn").addEventListener("click", e => busy(e.target, async () => {
-  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("password").value });
-  if (error) throw new Error("Wrong email or password.");
+  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim().toLowerCase(), password: $("password").value });
+  if (error) {
+    // show the real reason instead of always saying "wrong password"
+    if (/invalid login credentials/i.test(error.message)) throw new Error("Wrong email or password.");
+    throw new Error(error.message);
+  }
   $("password").value = "";
   await showForSession();
 }));
@@ -88,11 +92,12 @@ $("password").addEventListener("keydown", e => { if (e.key === "Enter") $("login
 $("logout").addEventListener("click", async () => { await sb.auth.signOut(); showLogin(); });
 
 // ---------- tabs ----------
+if (!$("tabs").querySelector('[data-tab="password"]')) $("tabs").append(h("button", { "data-tab": "password" }, "Password"));
 $("tabs").addEventListener("click", e => { const t = e.target.dataset.tab; if (t) openTab(t); });
 function openTab(name) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   $("panel").replaceChildren();
-  ({ posts: renderPosts, text: renderText, images: renderImages })[name]().catch(e => toast(e.message, true));
+  ({ posts: renderPosts, text: renderText, images: renderImages, password: renderPassword })[name]().catch(e => toast(e.message, true));
 }
 
 // ---------- text ----------
@@ -139,6 +144,32 @@ async function renderImages() {
     }) }, "Reset to original");
     panel.append(h("div", { class: "card item" }, img, h("div", {}, h("label", {}, f.label), file, h("div", { class: "row" }, up, reset))));
   });
+}
+
+// ---------- password ----------
+async function renderPassword() {
+  const { data: { user } } = await sb.auth.getUser();
+  const cur = h("input", { type: "password", autocomplete: "current-password" });
+  const n1 = h("input", { type: "password", autocomplete: "new-password" });
+  const n2 = h("input", { type: "password", autocomplete: "new-password" });
+  const btn = h("button", { onclick: e => busy(e.target, async () => {
+    if (!cur.value) throw new Error("Enter your current password.");
+    if (n1.value.length < 10) throw new Error("New password must be at least 10 characters.");
+    if (n1.value !== n2.value) throw new Error("The new passwords do not match.");
+    const { error: e1 } = await sb.auth.signInWithPassword({ email: user.email, password: cur.value });
+    if (e1) throw new Error("Current password is wrong.");
+    const { error: e2 } = await sb.auth.updateUser({ password: n1.value });
+    if (e2) throw e2;
+    cur.value = n1.value = n2.value = "";
+    toast("Password changed.");
+  }) }, "Change password");
+  $("panel").append(h("div", { class: "card" },
+    h("h3", { style: "margin-top:0" }, "Change password"),
+    h("p", {}, "Logged in as " + user.email),
+    h("label", {}, "Current password"), cur,
+    h("label", {}, "New password (at least 10 characters)"), n1,
+    h("label", {}, "Confirm new password"), n2,
+    btn));
 }
 
 // ---------- posts ----------
