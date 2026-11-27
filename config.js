@@ -1,7 +1,7 @@
 // Supabase: Project Settings -> API. Use the "anon / public" key ONLY (never service_role).
 window.CMS_CONFIG = {
-  SUPABASE_URL: "https://YOUR-PROJECT.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR-ANON-PUBLIC-KEY",
+  SUPABASE_URL: "https://wjnfoecrwjcgbpvarltj.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_ZO6IQYQ-gM88bpPdjKKvRw_seJEETas",
   BUCKET: "site-images"
 };
 
