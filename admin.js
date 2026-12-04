@@ -1,220 +1,341 @@
-const cfg = window.CMS_CONFIG, fields = window.CMS_FIELDS, BUCKET = cfg.BUCKET;
-const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
-const $ = id => document.getElementById(id);
+(() => {
+  "use strict";
 
-// ---------- helpers ----------
-const h = (tag, attrs = {}, ...kids) => {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
+  const $ = selector => document.querySelector(selector);
+  const cfg = window.CMS_CONFIG || {};
+  const tables = Object.assign({
+    profiles: "profiles",
+    posts: "posts",
+    messages: "messages"
+  }, window.TCAC_TABLES || {});
+  const state = {
+    supabase: null,
+    users: [],
+    posts: [],
+    messages: [],
+    images: [],
+    counts: {},
+    errors: {}
+  };
+  const titles = {
+    overview: "Overview",
+    users: "Users",
+    posts: "Posts",
+    messages: "Messages",
+    images: "Images",
+    analytics: "Analytics"
+  };
+
+  function showToast(message, error = false) {
+    const toast = $("#toast");
+    toast.textContent = message;
+    toast.className = `toast${error ? " error" : ""}`;
+    toast.hidden = false;
+    clearTimeout(showToast.timer);
+    showToast.timer = setTimeout(() => { toast.hidden = true; }, 3500);
   }
-  kids.flat().filter(x => x != null && x !== false).forEach(x => e.append(x));
-  return e;
-};
 
-let toastTimer;
-const toast = (msg, isErr) => {
-  const t = $("toast");
-  t.textContent = msg; t.className = isErr ? "err" : ""; t.style.display = "block";
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.style.display = "none"), 3500);
-};
-
-const busy = async (btn, fn) => {
-  btn.disabled = true;
-  try { await fn(); } catch (e) { toast(e.message || String(e), true); }
-  finally { btn.disabled = false; }
-};
-
-async function upload(file, prefix) {
-  if (!file.type.startsWith("image/")) throw new Error("Please choose an image file.");
-  if (file.size > 5 * 1024 * 1024) throw new Error("Image must be under 5 MB.");
-  const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const path = `${prefix}-${Date.now()}.${ext}`;
-  const { error } = await sb.storage.from(BUCKET).upload(path, file, { contentType: file.type, cacheControl: "3600" });
-  if (error) throw error;
-  return sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
-}
-
-async function removeByUrl(url) {
-  try {
-    const marker = `/${BUCKET}/`, i = (url || "").indexOf(marker);
-    if (i < 0) return;
-    await sb.storage.from(BUCKET).remove([decodeURIComponent(url.slice(i + marker.length))]);
-  } catch (_) {}
-}
-
-// original text/images read from the live index.html so admins see current values
-let defaults = { text: {}, images: {} };
-async function loadDefaults() {
-  try {
-    const html = await (await fetch("index.html", { cache: "no-store" })).text();
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    fields.text.forEach(f => { const el = doc.querySelector(f.sel); defaults.text[f.key] = el ? el.textContent.trim().replace(/\s+/g, " ") : ""; });
-    fields.images.forEach(f => { const el = doc.querySelector(f.sel); defaults.images[f.key] = el ? el.getAttribute("src") : ""; });
-  } catch (_) {}
-}
-
-async function loadContent() {
-  const { data, error } = await sb.from("site_content").select("key,value");
-  if (error) throw error;
-  return Object.fromEntries((data || []).map(r => [r.key, r.value]));
-}
-
-// ---------- auth ----------
-async function showForSession() {
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) return showLogin();
-  const { data: row } = await sb.from("admins").select("user_id").eq("user_id", session.user.id).maybeSingle();
-  if (!row) {
-    await sb.auth.signOut();
-    showLogin();
-    return toast("This account is not an admin.", true);
+  function setNotice(message, error = false) {
+    const notice = $("#notice");
+    notice.textContent = message;
+    notice.classList.toggle("error", error);
+    notice.hidden = !message;
   }
-  $("loginView").hidden = true; $("dashView").hidden = false; $("logout").hidden = false;
-  await loadDefaults();
-  openTab("posts");
-}
-function showLogin() { $("loginView").hidden = false; $("dashView").hidden = true; $("logout").hidden = true; }
 
-$("loginBtn").addEventListener("click", e => busy(e.target, async () => {
-  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim().toLowerCase(), password: $("password").value });
-  if (error) {
-    // show the real reason instead of always saying "wrong password"
-    if (/invalid login credentials/i.test(error.message)) throw new Error("Wrong email or password.");
-    throw new Error(error.message);
+  function escapeHTML(value) {
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[char]);
   }
-  $("password").value = "";
-  await showForSession();
-}));
-$("password").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
-$("logout").addEventListener("click", async () => { await sb.auth.signOut(); showLogin(); });
 
-// ---------- tabs ----------
-if (!$("tabs").querySelector('[data-tab="password"]')) $("tabs").append(h("button", { "data-tab": "password" }, "Password"));
-$("tabs").addEventListener("click", e => { const t = e.target.dataset.tab; if (t) openTab(t); });
-function openTab(name) {
-  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-  $("panel").replaceChildren();
-  ({ posts: renderPosts, text: renderText, images: renderImages, password: renderPassword })[name]().catch(e => toast(e.message, true));
-}
+  function firstValue(row, keys, fallback = "—") {
+    for (const key of keys) {
+      if (row?.[key] !== undefined && row[key] !== null && row[key] !== "") return row[key];
+    }
+    return fallback;
+  }
 
-// ---------- text ----------
-async function renderText() {
-  const map = await loadContent();
-  const panel = $("panel");
-  fields.text.forEach(f => {
-    const input = h(f.multiline ? "textarea" : "input", f.multiline ? {} : { type: "text" });
-    input.value = map[f.key] ?? defaults.text[f.key] ?? "";
-    const save = h("button", { onclick: e => busy(e.target, async () => {
-      const { error } = await sb.from("site_content").upsert({ key: f.key, value: input.value, updated_at: new Date().toISOString() });
-      if (error) throw error; toast("Saved.");
-    }) }, "Save");
-    const reset = h("button", { class: "secondary", onclick: e => busy(e.target, async () => {
-      const { error } = await sb.from("site_content").delete().eq("key", f.key);
-      if (error) throw error; input.value = defaults.text[f.key] ?? ""; toast("Reset to original.");
-    }) }, "Reset to original");
-    panel.append(h("div", { class: "card" }, h("label", {}, f.label), input, h("div", { class: "row" }, save, reset)));
-  });
-}
+  function formatDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString();
+  }
 
-// ---------- images ----------
-async function renderImages() {
-  const map = await loadContent();
-  const panel = $("panel");
-  fields.images.forEach(f => {
-    const img = h("img", { class: "preview", alt: "" });
-    img.src = map[f.key] || defaults.images[f.key] || "";
-    const file = h("input", { type: "file", accept: "image/*" });
-    const up = h("button", { onclick: e => busy(e.target, async () => {
-      if (!file.files[0]) throw new Error("Choose an image first.");
-      const url = await upload(file.files[0], f.key);
-      const old = map[f.key];
-      const { error } = await sb.from("site_content").upsert({ key: f.key, value: url, updated_at: new Date().toISOString() });
-      if (error) throw error;
-      if (old) removeByUrl(old);
-      map[f.key] = url; img.src = url; file.value = ""; toast("Image updated.");
-    }) }, "Replace image");
-    const reset = h("button", { class: "secondary", onclick: e => busy(e.target, async () => {
-      const { error } = await sb.from("site_content").delete().eq("key", f.key);
-      if (error) throw error;
-      if (map[f.key]) removeByUrl(map[f.key]);
-      delete map[f.key]; img.src = defaults.images[f.key] || ""; toast("Reset to original.");
-    }) }, "Reset to original");
-    panel.append(h("div", { class: "card item" }, img, h("div", {}, h("label", {}, f.label), file, h("div", { class: "row" }, up, reset))));
-  });
-}
+  function initials(name) {
+    return String(name || "?").trim().split(/\s+/).slice(0, 2)
+      .map(part => part[0] || "").join("").toUpperCase();
+  }
 
-// ---------- password ----------
-async function renderPassword() {
-  const { data: { user } } = await sb.auth.getUser();
-  const cur = h("input", { type: "password", autocomplete: "current-password" });
-  const n1 = h("input", { type: "password", autocomplete: "new-password" });
-  const n2 = h("input", { type: "password", autocomplete: "new-password" });
-  const btn = h("button", { onclick: e => busy(e.target, async () => {
-    if (!cur.value) throw new Error("Enter your current password.");
-    if (n1.value.length < 10) throw new Error("New password must be at least 10 characters.");
-    if (n1.value !== n2.value) throw new Error("The new passwords do not match.");
-    const { error: e1 } = await sb.auth.signInWithPassword({ email: user.email, password: cur.value });
-    if (e1) throw new Error("Current password is wrong.");
-    const { error: e2 } = await sb.auth.updateUser({ password: n1.value });
-    if (e2) throw e2;
-    cur.value = n1.value = n2.value = "";
-    toast("Password changed.");
-  }) }, "Change password");
-  $("panel").append(h("div", { class: "card" },
-    h("h3", { style: "margin-top:0" }, "Change password"),
-    h("p", {}, "Logged in as " + user.email),
-    h("label", {}, "Current password"), cur,
-    h("label", {}, "New password (at least 10 characters)"), n1,
-    h("label", {}, "Confirm new password"), n2,
-    btn));
-}
-
-// ---------- posts ----------
-async function renderPosts() {
-  const panel = $("panel");
-
-  // new post form
-  const title = h("input", { type: "text" }), body = h("textarea"), file = h("input", { type: "file", accept: "image/*" });
-  const create = h("button", { onclick: e => busy(e.target, async () => {
-    if (!title.value.trim()) throw new Error("Title is required.");
-    const image_url = file.files[0] ? await upload(file.files[0], "post") : null;
-    const { error } = await sb.from("posts").insert({ title: title.value.trim(), body: body.value, image_url });
+  async function fetchRows(table, orderColumn = "created_at") {
+    const { data, error } = await state.supabase.from(table)
+      .select("*").order(orderColumn, { ascending: false }).limit(1000);
     if (error) throw error;
-    toast("Post published."); renderPostsAgain();
-  }) }, "Publish post");
-  panel.append(h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, "New post"),
-    h("label", {}, "Title"), title, h("label", {}, "Text"), body, h("label", {}, "Image (optional)"), file, create));
+    return data || [];
+  }
 
-  const { data: posts, error } = await sb.from("posts").select("*").order("created_at", { ascending: false });
-  if (error) throw error;
-  if (!posts.length) panel.append(h("p", {}, "No posts yet."));
+  async function fetchCount(table) {
+    const { count, error } = await state.supabase.from(table)
+      .select("*", { count: "exact", head: true });
+    if (error) throw error;
+    return count;
+  }
 
-  posts.forEach(p => {
-    const t = h("input", { type: "text" }); t.value = p.title;
-    const b = h("textarea"); b.value = p.body || "";
-    const img = h("img", { class: "preview", alt: "" }); if (p.image_url) img.src = p.image_url;
-    const f = h("input", { type: "file", accept: "image/*" });
-    const save = h("button", { onclick: e => busy(e.target, async () => {
-      let image_url = p.image_url;
-      if (f.files[0]) { image_url = await upload(f.files[0], "post"); if (p.image_url) removeByUrl(p.image_url); }
-      const { error } = await sb.from("posts").update({ title: t.value.trim(), body: b.value, image_url }).eq("id", p.id);
+  async function fetchImages() {
+    const bucket = cfg.BUCKET;
+    if (!bucket) throw new Error("The storage bucket is not configured in config.js.");
+
+    const images = [];
+    const limit = 1000;
+    for (let offset = 0; ; offset += limit) {
+      const { data, error } = await state.supabase.storage.from(bucket)
+        .list("", { limit, offset, sortBy: { column: "name", order: "asc" } });
       if (error) throw error;
-      p.image_url = image_url; if (image_url) img.src = image_url; f.value = ""; toast("Post updated.");
-    }) }, "Save changes");
-    const del = h("button", { class: "danger", onclick: e => busy(e.target, async () => {
-      if (!confirm("Delete this post?")) return;
-      const { error } = await sb.from("posts").delete().eq("id", p.id);
+      const files = (data || []).filter(file => file.id);
+      images.push(...files);
+      if (!data || data.length < limit) return images;
+    }
+  }
+
+  function tableError(key) {
+    return state.errors[key]
+      ? `<p class="empty">Could not load records: ${escapeHTML(state.errors[key])}</p>`
+      : "";
+  }
+
+  async function loadAll() {
+    setNotice("");
+    state.errors = {};
+    const jobs = [
+      ["users", tables.profiles],
+      ["posts", tables.posts],
+      ["messages", tables.messages]
+    ];
+    const requests = jobs.flatMap(([key, table]) => [
+      { key, kind: "rows", promise: fetchRows(table) },
+      { key, kind: "count", promise: fetchCount(table) }
+    ]);
+    requests.push({ key: "images", kind: "rows", promise: fetchImages() });
+
+    const results = await Promise.allSettled(requests.map(request => request.promise));
+    results.forEach((result, index) => {
+      const { key, kind } = requests[index];
+      if (result.status === "fulfilled") {
+        if (kind === "rows") state[key] = result.value;
+        else state.counts[key] = result.value;
+      } else {
+        state.errors[key] = result.reason?.message || String(result.reason);
+        if (kind === "rows") state[key] = [];
+        else state.counts[key] = null;
+        console.error(`Could not load ${key} ${kind}:`, result.reason);
+      }
+    });
+    if (!state.errors.images) state.counts.images = state.images.length;
+
+    const failures = [...new Set(Object.keys(state.errors))];
+    if (failures.length) {
+      setNotice(`Some dashboard data could not be loaded (${failures.join(", ")}). Check the Supabase tables, policies, and storage bucket.`, true);
+    }
+    renderAll();
+  }
+
+  function countText(key) {
+    const count = state.counts[key];
+    return Number.isInteger(count) ? count.toLocaleString() : "—";
+  }
+
+  function renderStats() {
+    $("#statUsers").textContent = countText("users");
+    $("#statPosts").textContent = countText("posts");
+    $("#statMessages").textContent = countText("messages");
+    $("#statImages").textContent = countText("images");
+    $("#analyticsUsers").textContent = countText("users");
+    $("#analyticsPosts").textContent = countText("posts");
+    $("#analyticsMessages").textContent = countText("messages");
+    $("#analyticsImages").textContent = countText("images");
+  }
+
+  function renderRecentUsers() {
+    const target = $("#recentUsers");
+    if (state.errors.users) {
+      target.innerHTML = tableError("users");
+      return;
+    }
+    const rows = state.users.slice(0, 5);
+    target.innerHTML = rows.length ? `<table><thead><tr><th>User</th><th>Joined</th><th>Role</th></tr></thead><tbody>${rows.map(user => {
+      const name = firstValue(user, ["full_name", "name", "display_name"], "Unnamed user");
+      return `<tr><td><div class="user-cell"><span class="mini-avatar">${escapeHTML(initials(name))}</span><span>${escapeHTML(name)}</span></div></td><td>${escapeHTML(formatDate(user.created_at))}</td><td>${escapeHTML(firstValue(user, ["role"]))}</td></tr>`;
+    }).join("")}</tbody></table>` : `<p class="empty">No user profiles found yet.</p>`;
+  }
+
+  function renderUsers() {
+    if (state.errors.users) {
+      $("#userCount").textContent = "";
+      $("#usersTable").innerHTML = tableError("users");
+      return;
+    }
+    const query = ($("#userSearch").value || "").trim().toLowerCase();
+    const filtered = state.users.filter(user => {
+      const name = firstValue(user, ["full_name", "name", "display_name"], "");
+      const email = firstValue(user, ["email"], "");
+      return `${name} ${email}`.toLowerCase().includes(query);
+    });
+    const total = state.counts.users;
+    const limitNote = Number.isInteger(total) && total > state.users.length
+      ? ` (showing latest ${state.users.length} of ${total.toLocaleString()})`
+      : "";
+    $("#userCount").textContent = `${filtered.length} shown${limitNote}`;
+    $("#usersTable").innerHTML = filtered.length ? `<table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>Joined</th><th>Status</th></tr></thead><tbody>${filtered.map(user => {
+      const name = firstValue(user, ["full_name", "name", "display_name"], "Unnamed user");
+      const role = firstValue(user, ["role"], "user");
+      const status = firstValue(user, ["status"]);
+      return `<tr><td><div class="user-cell"><span class="mini-avatar">${escapeHTML(initials(name))}</span><b>${escapeHTML(name)}</b></div></td><td>${escapeHTML(firstValue(user, ["email"]))}</td><td>${escapeHTML(role)}</td><td>${escapeHTML(formatDate(user.created_at))}</td><td><span class="pill ${status === "active" ? "" : "inactive"}">${escapeHTML(status)}</span></td></tr>`;
+    }).join("")}</tbody></table>` : `<p class="empty">No matching users found.</p>`;
+  }
+
+  function renderTable(key, target, columns) {
+    const element = $(target);
+    if (state.errors[key]) {
+      element.innerHTML = tableError(key);
+      return;
+    }
+    const rows = state[key];
+    element.innerHTML = rows.length ? `<table><thead><tr>${columns.map(column => `<th>${escapeHTML(column.label)}</th>`).join("")}</tr></thead><tbody>${rows.slice(0, 100).map(row => `<tr>${columns.map(column => `<td>${escapeHTML(column.render ? column.render(row) : firstValue(row, column.keys || []))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="empty">No records found.</p>`;
+  }
+
+  function renderAll() {
+    renderStats();
+    renderRecentUsers();
+    renderUsers();
+    renderTable("posts", "#postsTable", [
+      { label: "Title", keys: ["title", "name"] },
+      { label: "Content", keys: ["body", "content"] },
+      { label: "Status", keys: ["status", "published"] },
+      { label: "Created", render: row => formatDate(row.created_at) }
+    ]);
+    renderTable("messages", "#messagesTable", [
+      { label: "Name", keys: ["name", "full_name", "sender_name"] },
+      { label: "Email", keys: ["email", "sender_email"] },
+      { label: "Message", keys: ["message", "content", "body"] },
+      { label: "Date", render: row => formatDate(row.created_at) }
+    ]);
+    renderTable("images", "#imagesTable", [
+      { label: "File", keys: ["name"] },
+      { label: "Type", render: row => row.metadata?.mimetype || row.mimetype || "—" },
+      { label: "Uploaded", render: row => formatDate(row.created_at) }
+    ]);
+  }
+
+  async function enterDashboard(session) {
+    const { data: admin, error } = await state.supabase.from("admins")
+      .select("user_id").eq("user_id", session.user.id).maybeSingle();
+    if (error) throw new Error(`Could not verify admin access: ${error.message}`);
+    if (!admin) {
+      const { error: signOutError } = await state.supabase.auth.signOut();
+      if (signOutError) throw signOutError;
+      $("#app").hidden = true;
+      $("#loginScreen").hidden = false;
+      $("#loginError").textContent = "This account is not authorized to use the admin dashboard.";
+      return;
+    }
+
+    $("#loginScreen").hidden = true;
+    $("#app").hidden = false;
+    $("#loginError").textContent = "";
+    $("#adminEmail").textContent = session.user.email || "Administrator";
+    $("#todayDate").textContent = new Date().toLocaleDateString(undefined, {
+      weekday: "short", month: "short", day: "numeric", year: "numeric"
+    });
+    await loadAll();
+  }
+
+  async function handleLogin(event) {
+    event.preventDefault();
+    const button = $("#loginBtn");
+    button.disabled = true;
+    button.textContent = "Signing in…";
+    $("#loginError").textContent = "";
+    try {
+      const { data, error } = await state.supabase.auth.signInWithPassword({
+        email: $("#email").value.trim(),
+        password: $("#password").value
+      });
       if (error) throw error;
-      if (p.image_url) removeByUrl(p.image_url);
-      toast("Post deleted."); renderPostsAgain();
-    }) }, "Delete");
-    panel.append(h("div", { class: "card item" }, img,
-      h("div", {}, h("label", {}, "Title"), t, h("label", {}, "Text"), b, h("label", {}, "Replace image"), f, h("div", { class: "row" }, save, del))));
+      $("#password").value = "";
+      await enterDashboard(data.session);
+    } catch (error) {
+      $("#loginError").textContent = error.message || "Unable to sign in.";
+    } finally {
+      button.disabled = false;
+      button.textContent = "Sign in";
+    }
+  }
+
+  function navigate(view) {
+    document.querySelectorAll(".view").forEach(section => {
+      section.classList.toggle("active", section.id === `view-${view}`);
+    });
+    document.querySelectorAll("[data-view]").forEach(button => {
+      button.classList.toggle("active", button.dataset.view === view);
+    });
+    $("#pageTitle").textContent = titles[view] || "Dashboard";
+    $("#sidebar").classList.remove("open");
+  }
+
+  function bindEvents() {
+    $("#loginForm").addEventListener("submit", handleLogin);
+    $("#logoutBtn").addEventListener("click", async () => {
+      const { error } = await state.supabase.auth.signOut();
+      if (error) {
+        showToast(error.message, true);
+        return;
+      }
+      $("#app").hidden = true;
+      $("#loginScreen").hidden = false;
+      $("#password").value = "";
+    });
+    $("#userSearch").addEventListener("input", renderUsers);
+    ["refreshUsers", "refreshPosts", "refreshMessages", "refreshImages"].forEach(id => {
+      $(`#${id}`).addEventListener("click", () => loadAll().catch(error => showToast(error.message, true)));
+    });
+    document.querySelectorAll("[data-view]").forEach(button => {
+      button.addEventListener("click", () => navigate(button.dataset.view));
+    });
+    document.querySelectorAll("[data-go]").forEach(button => {
+      button.addEventListener("click", () => navigate(button.dataset.go));
+    });
+    $("#menuBtn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+    state.supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        $("#app").hidden = true;
+        $("#loginScreen").hidden = false;
+      }
+    });
+  }
+
+  async function init() {
+    const url = cfg.SUPABASE_URL || window.SUPABASE_URL || window.SUPABASE_CONFIG?.url;
+    const key = cfg.SUPABASE_ANON_KEY || window.SUPABASE_ANON_KEY || window.SUPABASE_CONFIG?.anonKey;
+    if (!window.supabase || !url || !key) {
+      $("#loginError").textContent = "Supabase configuration is missing. Check config.js.";
+      $("#loginBtn").disabled = true;
+      return;
+    }
+
+    state.supabase = window.supabase.createClient(url, key);
+    bindEvents();
+    const { data, error } = await state.supabase.auth.getSession();
+    if (error) throw error;
+    if (data.session) await enterDashboard(data.session);
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    init().catch(error => {
+      console.error("Could not initialize the admin dashboard:", error);
+      $("#loginError").textContent = error.message || "Could not initialize the admin dashboard.";
+    });
   });
-}
-const renderPostsAgain = () => { $("panel").replaceChildren(); renderPosts().catch(e => toast(e.message, true)); };
-
-showForSession();
+})();
